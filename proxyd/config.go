@@ -214,6 +214,13 @@ type BackendGroupConfig struct {
 	// full nodes; an old hash a full node can't serve is still retried on the archive
 	// backends when it answers with an archive-required error.
 	BlockHashPreferNonArchive bool `toml:"block_hash_prefer_non_archive"`
+	// BlockHashNotFoundRetries re-sends a read pinned to a block hash when the backend
+	// answers that it doesn't know that hash. Clients often pin the newest block, learned
+	// from a node slightly ahead of ours, and the backend has usually imported it one block
+	// time later. 0 (default) disables the retry.
+	BlockHashNotFoundRetries int `toml:"block_hash_not_found_retries"`
+	// BlockHashNotFoundRetryDelay is the wait before each of those retries, default 250ms.
+	BlockHashNotFoundRetryDelay TOMLDuration `toml:"block_hash_not_found_retry_delay"`
 }
 
 type BackendGroupsConfig map[string]*BackendGroupConfig

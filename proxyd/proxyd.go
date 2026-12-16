@@ -248,6 +248,11 @@ func Start(config *Config) (*Server, func(), error) {
 				)
 		}
 
+		blockHashRetryDelay := time.Duration(bg.BlockHashNotFoundRetryDelay)
+		if blockHashRetryDelay == 0 {
+			blockHashRetryDelay = 250 * time.Millisecond
+		}
+
 		backendGroups[bgName] = &BackendGroup{
 			Name:                        bgName,
 			Backends:                    backends,
@@ -260,6 +265,8 @@ func Start(config *Config) (*Server, func(), error) {
 			RestrictArchiveNodeTraffic:  bg.RestrictArchiveNodeTraffic,
 			ArchiveBlockThreshold:       bg.ArchiveBlockThreshold,
 			BlockHashPreferNonArchive:   bg.BlockHashPreferNonArchive,
+			BlockHashNotFoundRetries:    bg.BlockHashNotFoundRetries,
+			BlockHashNotFoundRetryDelay: blockHashRetryDelay,
 		}
 	}
 

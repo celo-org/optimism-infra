@@ -1,0 +1,24 @@
+[server]
+rpc_port = 8545
+
+[backend]
+response_timeout_seconds = 1
+
+[backends]
+[backends.node]
+rpc_url = "$NODE_URL"
+
+# Same backend; only "retry" sets block_hash_not_found_retries.
+[backend_groups]
+[backend_groups.retry]
+backends = ["node"]
+block_hash_not_found_retries = 3
+block_hash_not_found_retry_delay = "10ms"
+
+[backend_groups.default]
+backends = ["node"]
+
+[rpc_method_mappings]
+eth_call = "retry"
+eth_getLogs = "retry"
+eth_getBalance = "default"
