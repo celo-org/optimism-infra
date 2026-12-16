@@ -143,6 +143,14 @@ backends = ["infura"]
 # recent blocks by hash; an old hash still reaches the archive backends through the
 # archive-required error retry.
 # block_hash_prefer_non_archive = true
+# Retry reads pinned to a block hash (EIP-1898 {"blockHash": ...}, a bare hash, or an
+# eth_getLogs blockHash filter) when the backend answers that it doesn't know the hash,
+# default 0 (off). Clients often pin the newest block, learned from a node slightly ahead;
+# the backend usually has it one block time later. A hash that never existed still fails,
+# after retries x delay.
+# block_hash_not_found_retries = 3
+# Wait before each of those retries, default 250ms
+# block_hash_not_found_retry_delay = "250ms"
 # Note: if the group has archive backends configured but none are currently healthy, an
 # eth_getLogs whose range requires archive fails with an explicit error (HTTP 503) rather
 # than being served from a full node, which would silently return [] for pruned blocks.

@@ -84,12 +84,56 @@ func selectsBlockByHash(req *RPCReq) bool {
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return false
 	}
-	switch param := params[0].(type) {
+	return isBlockHashSelector(params[0])
+}
+
+// isBlockHashSelector reports whether a block parameter selects a block by hash, either as
+// a bare hash string or as a {"blockHash": ...} object.
+func isBlockHashSelector(param interface{}) bool {
+	switch p := param.(type) {
 	case string:
-		return len(param) == blockHashHexLen && strings.HasPrefix(param, "0x")
+		return len(p) == blockHashHexLen && strings.HasPrefix(p, "0x")
 	case map[string]interface{}:
-		_, ok := param["blockHash"]
+		_, ok := p["blockHash"]
 		return ok
+	}
+	return false
+}
+
+// pinsBlockHash reports whether a block-addressed read (see blockParamIndex) or an
+// eth_getLogs filter selects its block by hash.
+func pinsBlockHash(req *RPCReq) bool {
+	idx, ok := blockParamIndex[req.Method]
+	if req.Method == "eth_getLogs" {
+		idx, ok = 0, true
+	}
+	if !ok {
+		return false
+	}
+	var params []interface{}
+	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) <= idx {
+		return false
+	}
+	return isBlockHashSelector(params[idx])
+}
+
+// hasUnknownBlockHashError reports whether a read pinned to a block hash failed because the
+// backend doesn't know that hash. reth answers "block not found: hash 0x..."; geth answers
+// "header for hash not found", or "unknown block" for eth_getLogs.
+func hasUnknownBlockHashError(reqs []*RPCReq, res []*RPCRes) bool {
+	if len(reqs) != len(res) {
+		return false
+	}
+	for i, r := range res {
+		if r == nil || r.Error == nil || !pinsBlockHash(reqs[i]) {
+			continue
+		}
+		msg := r.Error.Message
+		if strings.HasPrefix(msg, "block not found: hash") ||
+			strings.Contains(msg, "header for hash not found") ||
+			msg == "unknown block" {
+			return true
+		}
 	}
 	return false
 }
@@ -899,6 +943,8 @@ type BackendGroup struct {
 	RestrictArchiveNodeTraffic  bool
 	ArchiveBlockThreshold       uint64
 	BlockHashPreferNonArchive   bool
+	BlockHashNotFoundRetries    int
+	BlockHashNotFoundRetryDelay time.Duration
 }
 
 func (bg *BackendGroup) GetRoutingStrategy() RoutingStrategy {
@@ -1080,6 +1126,8 @@ func (bg *BackendGroup) Forward(ctx context.Context, rpcReqs []*RPCReq, isBatch 
 		return backendResp.RPCRes, backendResp.ServedBy, backendResp.error
 	}
 
+	backendResp = bg.retryUnknownBlockHash(ctx, rpcReqs, backends, isBatch, backendResp)
+
 	// re-apply overridden responses
 	log.Trace("successfully served request overriding responses",
 		"req_id", GetReqID(ctx),
@@ -1087,6 +1135,46 @@ func (bg *BackendGroup) Forward(ctx context.Context, rpcReqs []*RPCReq, isBatch 
 	)
 	res := OverrideResponses(backendResp.RPCRes, overriddenResponses)
 	return res, backendResp.ServedBy, backendResp.error
+}
+
+// retryUnknownBlockHash re-sends a request whose read pinned to a block hash failed because
+// the backend didn't know the hash yet (block_hash_not_found_retries). It waits
+// BlockHashNotFoundRetryDelay before each attempt and returns the first response without
+// that error, or the last one. A hash that never existed costs the client the full wait.
+func (bg *BackendGroup) retryUnknownBlockHash(
+	ctx context.Context,
+	rpcReqs []*RPCReq,
+	backends []*Backend,
+	isBatch bool,
+	resp BackendGroupRPCResponse,
+) BackendGroupRPCResponse {
+	if bg.BlockHashNotFoundRetries <= 0 || !hasUnknownBlockHashError(rpcReqs, resp.RPCRes) {
+		return resp
+	}
+	for i := 0; i < bg.BlockHashNotFoundRetries; i++ {
+		select {
+		case <-ctx.Done():
+			RecordBlockHashNotFoundRetry(ctx, bg.Name, false)
+			return resp
+		case <-time.After(bg.BlockHashNotFoundRetryDelay):
+		}
+		retry := bg.ForwardRequestToBackendGroup(rpcReqs, backends, ctx, isBatch)
+		if retry.error != nil {
+			continue
+		}
+		resp = *retry
+		if !hasUnknownBlockHashError(rpcReqs, resp.RPCRes) {
+			RecordBlockHashNotFoundRetry(ctx, bg.Name, true)
+			return resp
+		}
+	}
+	log.Debug("block hash still unknown after retries",
+		"req_id", GetReqID(ctx),
+		"auth", GetAuthCtx(ctx),
+		"retries", bg.BlockHashNotFoundRetries,
+	)
+	RecordBlockHashNotFoundRetry(ctx, bg.Name, false)
+	return resp
 }
 
 func isValidMulticallTx(rpcReqs []*RPCReq) bool {

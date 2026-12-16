@@ -212,6 +212,16 @@ var (
 		Help:      "Count of total batch RPC short-circuits.",
 	})
 
+	blockHashNotFoundRetriesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "block_hash_not_found_retries_total",
+		Help:      "Count of reads pinned to a block hash the backend didn't know, retried after a delay, by whether a retry succeeded.",
+	}, []string{
+		"auth",
+		"backend_group",
+		"success",
+	})
+
 	missingTrieNodeRetriesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "missing_trie_node_retries_total",
@@ -508,6 +518,10 @@ func RecordWSMessage(ctx context.Context, backendName, source string) {
 
 func RecordUnserviceableRequest(ctx context.Context, source string) {
 	unserviceableRequestsTotal.WithLabelValues(GetAuthCtx(ctx), source).Inc()
+}
+
+func RecordBlockHashNotFoundRetry(ctx context.Context, backendGroup string, success bool) {
+	blockHashNotFoundRetriesTotal.WithLabelValues(GetAuthCtx(ctx), backendGroup, strconv.FormatBool(success)).Inc()
 }
 
 func RecordMissingTrieNodeRetry(ctx context.Context, backendGroup string, success bool) {
