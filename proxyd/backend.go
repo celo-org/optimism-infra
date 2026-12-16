@@ -117,13 +117,14 @@ func pinsBlockHash(req *RPCReq) bool {
 	return isBlockHashSelector(params[idx])
 }
 
-// hasUnknownBlockHashError reports whether a read pinned to a block hash failed because the
-// backend doesn't know that hash. reth answers "block not found: hash 0x..."; geth answers
-// "header for hash not found", or "unknown block" for eth_getLogs.
-func hasUnknownBlockHashError(reqs []*RPCReq, res []*RPCRes) bool {
+// unknownBlockHashErrors returns the indexes of reads pinned to a block hash that failed
+// because the backend doesn't know that hash. reth answers "block not found: hash 0x...";
+// geth answers "header for hash not found", or "unknown block" for eth_getLogs.
+func unknownBlockHashErrors(reqs []*RPCReq, res []*RPCRes) []int {
 	if len(reqs) != len(res) {
-		return false
+		return nil
 	}
+	var idx []int
 	for i, r := range res {
 		if r == nil || r.Error == nil || !pinsBlockHash(reqs[i]) {
 			continue
@@ -132,10 +133,10 @@ func hasUnknownBlockHashError(reqs []*RPCReq, res []*RPCRes) bool {
 		if strings.HasPrefix(msg, "block not found: hash") ||
 			strings.Contains(msg, "header for hash not found") ||
 			msg == "unknown block" {
-			return true
+			idx = append(idx, i)
 		}
 	}
-	return false
+	return idx
 }
 
 var (
@@ -1126,7 +1127,7 @@ func (bg *BackendGroup) Forward(ctx context.Context, rpcReqs []*RPCReq, isBatch 
 		return backendResp.RPCRes, backendResp.ServedBy, backendResp.error
 	}
 
-	backendResp = bg.retryUnknownBlockHash(ctx, rpcReqs, backends, isBatch, backendResp)
+	backendResp = bg.retryUnknownBlockHash(ctx, rpcReqs, backends, backendResp)
 
 	// re-apply overridden responses
 	log.Trace("successfully served request overriding responses",
@@ -1137,43 +1138,59 @@ func (bg *BackendGroup) Forward(ctx context.Context, rpcReqs []*RPCReq, isBatch 
 	return res, backendResp.ServedBy, backendResp.error
 }
 
-// retryUnknownBlockHash re-sends a request whose read pinned to a block hash failed because
-// the backend didn't know the hash yet (block_hash_not_found_retries). It waits
-// BlockHashNotFoundRetryDelay before each attempt and returns the first response without
-// that error, or the last one. A hash that never existed costs the client the full wait.
+// retryUnknownBlockHash re-sends the reads pinned to a block hash that the backend didn't
+// know yet (block_hash_not_found_retries), waiting BlockHashNotFoundRetryDelay before each
+// attempt, and merges their new answers into the response. Only those reads are re-sent:
+// the other entries of a batch were already answered and may not be idempotent. A hash
+// that never existed still fails, after the full wait.
 func (bg *BackendGroup) retryUnknownBlockHash(
 	ctx context.Context,
 	rpcReqs []*RPCReq,
 	backends []*Backend,
-	isBatch bool,
 	resp BackendGroupRPCResponse,
 ) BackendGroupRPCResponse {
-	if bg.BlockHashNotFoundRetries <= 0 || !hasUnknownBlockHashError(rpcReqs, resp.RPCRes) {
+	if bg.BlockHashNotFoundRetries <= 0 {
 		return resp
 	}
-	for i := 0; i < bg.BlockHashNotFoundRetries; i++ {
+	failed := unknownBlockHashErrors(rpcReqs, resp.RPCRes)
+	if len(failed) == 0 {
+		return resp
+	}
+
+	res := append([]*RPCRes(nil), resp.RPCRes...)
+	for attempt := 0; attempt < bg.BlockHashNotFoundRetries && len(failed) > 0 && ctx.Err() == nil; attempt++ {
 		select {
 		case <-ctx.Done():
-			RecordBlockHashNotFoundRetry(ctx, bg.Name, false)
-			return resp
+			continue
 		case <-time.After(bg.BlockHashNotFoundRetryDelay):
 		}
-		retry := bg.ForwardRequestToBackendGroup(rpcReqs, backends, ctx, isBatch)
-		if retry.error != nil {
+		sub := make([]*RPCReq, len(failed))
+		for j, k := range failed {
+			sub[j] = rpcReqs[k]
+		}
+		retry := bg.ForwardRequestToBackendGroup(sub, backends, ctx, len(sub) > 1)
+		if retry.error != nil || len(retry.RPCRes) != len(sub) {
 			continue
 		}
-		resp = *retry
-		if !hasUnknownBlockHashError(rpcReqs, resp.RPCRes) {
-			RecordBlockHashNotFoundRetry(ctx, bg.Name, true)
-			return resp
+		for j, k := range failed {
+			res[k] = retry.RPCRes[j]
 		}
+		var still []int
+		for _, j := range unknownBlockHashErrors(sub, retry.RPCRes) {
+			still = append(still, failed[j])
+		}
+		failed = still
 	}
-	log.Debug("block hash still unknown after retries",
-		"req_id", GetReqID(ctx),
-		"auth", GetAuthCtx(ctx),
-		"retries", bg.BlockHashNotFoundRetries,
-	)
-	RecordBlockHashNotFoundRetry(ctx, bg.Name, false)
+
+	if len(failed) > 0 {
+		log.Debug("block hash still unknown after retries",
+			"req_id", GetReqID(ctx),
+			"auth", GetAuthCtx(ctx),
+			"retries", bg.BlockHashNotFoundRetries,
+		)
+	}
+	RecordBlockHashNotFoundRetry(ctx, bg.Name, len(failed) == 0)
+	resp.RPCRes = res
 	return resp
 }
 

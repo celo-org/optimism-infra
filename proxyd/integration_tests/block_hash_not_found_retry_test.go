@@ -1,8 +1,11 @@
 package integration_tests
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -15,18 +18,31 @@ import (
 // by number, and groups without the option, return the first answer.
 func TestBlockHashNotFoundRetry(t *testing.T) {
 	const hash = "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3"
-	ok := `{"jsonrpc":"2.0","id":1,"result":"0x1"}`
-	notFound := `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"block not found: hash ` + hash + `"}}`
 
-	// The node answers "not found" until failures runs out, like a backend importing the
-	// block a moment after the client saw it elsewhere.
+	// The node answers "not found" to each call until failures runs out, like a backend
+	// importing the block a moment after the client saw it elsewhere.
 	var failures atomic.Int32
-	node := NewMockBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	answer := func(req proxyd.RPCReq) string {
 		if failures.Add(-1) >= 0 {
-			SingleResponseHandler(200, notFound)(w, r)
+			return `{"jsonrpc":"2.0","id":` + string(req.ID) + `,"error":{"code":-32001,"message":"block not found: hash ` + hash + `"}}`
+		}
+		return `{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":"0x1"}`
+	}
+	node := NewMockBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var batch []proxyd.RPCReq
+		if json.Unmarshal(body, &batch) == nil {
+			out := make([]string, len(batch))
+			for i, req := range batch {
+				out[i] = answer(req)
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(out, ",") + "]"))
 			return
 		}
-		SingleResponseHandler(200, ok)(w, r)
+		var req proxyd.RPCReq
+		require.NoError(t, json.Unmarshal(body, &req))
+		_, _ = w.Write([]byte(answer(req)))
 	}))
 	defer node.Close()
 	require.NoError(t, os.Setenv("NODE_URL", node.URL()))
@@ -71,6 +87,24 @@ func TestBlockHashNotFoundRetry(t *testing.T) {
 		res := send("eth_call", call, map[string]interface{}{"blockHash": hash})
 		require.Contains(t, res, "block not found: hash")
 		require.Len(t, node.Requests(), 4)
+	})
+
+	t.Run("batch re-sends only the failed read", func(t *testing.T) {
+		failures.Store(1) // the first entry fails, the second is answered
+		node.Reset()
+		res, code, err := client.SendBatchRPC(
+			NewRPCReq("1", "eth_call", []interface{}{call, map[string]interface{}{"blockHash": hash}}),
+			NewRPCReq("2", "eth_call", []interface{}{call, "0x10"}),
+		)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, 2, strings.Count(string(res), `"result":"0x1"`))
+
+		reqs := node.Requests()
+		require.Len(t, reqs, 2)
+		retried := string(reqs[1].Body)
+		require.True(t, strings.HasPrefix(retried, "{"), "retry should be a single request, got %s", retried)
+		require.Contains(t, retried, hash)
 	})
 
 	t.Run("read pinned by number is not retried", func(t *testing.T) {
