@@ -1525,10 +1525,33 @@ func (w *WSProxier) Proxy(ctx context.Context) error {
 	return err
 }
 
+// readClientMessage is ReadMessage with the size limit applied to the
+// decompressed message. gorilla's read limit only counts wire bytes, so with
+// permessage-deflate a small frame could otherwise expand without bound.
+func (w *WSProxier) readClientMessage() (int, []byte, error) {
+	msgType, r, err := w.clientConn.NextReader()
+	if err != nil {
+		return msgType, nil, err
+	}
+	limit := int64(defaultBodySizeLimit)
+	if w.server != nil && w.server.maxBodySize > 0 {
+		limit = w.server.maxBodySize
+	}
+	msg, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return msgType, nil, err
+	}
+	if int64(len(msg)) > limit {
+		_ = w.clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseMessageTooBig, ""), time.Now().Add(time.Second))
+		return msgType, nil, websocket.ErrReadLimit
+	}
+	return msgType, msg, nil
+}
+
 func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 	for {
 		// Block until we get a message.
-		msgType, msg, err := w.clientConn.ReadMessage()
+		msgType, msg, err := w.readClientMessage()
 		if err != nil {
 			if err := w.writeBackendConn(websocket.CloseMessage, formatWSError(err)); err != nil {
 				log.Error("error writing backendConn message", "err", err)

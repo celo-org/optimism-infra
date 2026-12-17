@@ -39,3 +39,29 @@ func TestWSCompression(t *testing.T) {
 		shutdown()
 	}
 }
+
+func TestWSCompressionDecompressedSizeLimit(t *testing.T) {
+	backend := NewMockWSBackend(nil, func(conn *websocket.Conn, msgType int, data []byte) {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
+	}, nil)
+	defer backend.Close()
+	require.NoError(t, os.Setenv("GOOD_BACKEND_RPC_URL", backend.URL()))
+
+	config := ReadConfig("ws")
+	config.Server.EnableWSCompression = true
+	_, shutdown, err := proxyd.Start(config)
+	require.NoError(t, err)
+	defer shutdown()
+
+	dialer := websocket.Dialer{EnableCompression: true}
+	conn, _, err := dialer.Dial("ws://127.0.0.1:8546", nil) // nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// About 4 MiB decompressed (over the 256 KiB default limit), a few KiB on the wire.
+	bomb := `{"id": 1, "method": "eth_subscribe", "params": ["` + strings.Repeat("a", 4<<20) + `"]}`
+	// proxyd may hang up before the client finishes writing, so a write error is fine.
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(bomb))
+	_, _, err = conn.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig), "got %v", err)
+}
