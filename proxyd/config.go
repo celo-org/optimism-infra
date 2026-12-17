@@ -32,6 +32,9 @@ type ServerConfig struct {
 	// EnableResponseCompression gzips HTTP JSON-RPC responses of 1 KiB or more when the
 	// client accepts gzip. Websocket messages are not affected.
 	EnableResponseCompression bool `toml:"enable_response_compression"`
+	// EnableWSCompression negotiates permessage-deflate on client websocket connections
+	// when the client offers it.
+	EnableWSCompression bool `toml:"enable_ws_compression"`
 
 	// Archive indicates whether the backend supports archive requests
 	Archive bool `toml:"archive"`
