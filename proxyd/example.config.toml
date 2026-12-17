@@ -23,6 +23,9 @@ max_concurrent_rpcs = 1000
 # Gzip HTTP responses of 1 KiB or more for clients that send Accept-Encoding: gzip.
 # Cuts egress for large responses (blocks, receipts, logs) by 3-20x. Off by default.
 enable_response_compression = false
+# Negotiate permessage-deflate on websocket connections for clients that offer it.
+# Subscription messages shrink about 2x. Off by default.
+enable_ws_compression = false
 # Server log level
 log_level = "info"
 
