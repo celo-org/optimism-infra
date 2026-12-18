@@ -1,0 +1,20 @@
+[server]
+rpc_port = 8545
+# A blob transaction carries 128 KiB per blob, about 270 KiB once hex-encoded with its
+# cell proofs: the 256 KiB default rejects even one blob.
+max_body_size_bytes = 4194304
+
+[backend]
+response_timeout_seconds = 1
+
+[backends]
+[backends.good]
+rpc_url = "$GOOD_BACKEND_RPC_URL"
+ws_url = "$GOOD_BACKEND_RPC_URL"
+
+[backend_groups]
+[backend_groups.main]
+backends = ["good"]
+
+[rpc_method_mappings]
+eth_sendRawTransaction = "main"
