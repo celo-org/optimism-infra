@@ -7,9 +7,15 @@ on:
       - "main"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
 
   detect-files-changed:
+    permissions:
+      contents: read  # for actions/checkout to fetch code
+      pull-requests: read  # for step-security/changed-files to list the files changed in a pull request
     runs-on: ubuntu-latest
     outputs:
       files-changed: ${{ steps.detect-files-changed.outputs.all_changed_files }}
