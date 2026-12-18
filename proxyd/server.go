@@ -909,10 +909,21 @@ func (s *Server) processTransaction(ctx context.Context, req *RPCReq) (*types.Tr
 		return nil, nil, ErrInvalidParams(err.Error())
 	}
 
-	signer := types.LatestSignerForChainID(tx.ChainId())
+	// go-ethereum panics when it builds a modern signer for chain ID 0, which a client
+	// can put in any transaction it sends: pick the signer here and refuse that case.
+	var signer types.Signer
+	switch {
+	case !tx.Protected():
+		signer = types.HomesteadSigner{}
+	case tx.ChainId().Sign() > 0:
+		signer = types.LatestSignerForChainID(tx.ChainId())
+	default:
+		log.Debug("transaction has an invalid chain id", "chain_id", tx.ChainId(), "req_id", GetReqID(ctx))
+		return nil, nil, ErrInvalidParams("invalid chain id")
+	}
 	from, err := types.Sender(signer, tx)
 	if err != nil {
-		log.Debug("could not get sender from transaction with LatestSignerForChainID", "err", err, "req_id", GetReqID(ctx))
+		log.Debug("could not get sender from transaction", "err", err, "req_id", GetReqID(ctx))
 		return nil, nil, ErrInvalidParams(err.Error())
 	}
 
